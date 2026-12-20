@@ -1,0 +1,278 @@
+name: ARM64 build
+
+on:
+  pull_request:
+    branches:
+      - develop
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUILD_TYPE: Release
+  BUILD_PARALLEL: "2"
+
+jobs:
+  arm64-build:
+    name: Linux ARM64 baseline build
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    env:
+      BUILD_DIR: ${{ github.workspace }}/build
+      INSTALL_DIR: ${{ github.workspace }}/install
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Identify runner and architecture
+        env:
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            echo "event=${GITHUB_EVENT_NAME}"
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "ref=${GITHUB_REF}"
+            echo "github_sha=${GITHUB_SHA}"
+            echo "source_head_sha=${SOURCE_HEAD_SHA}"
+            echo "checked_out_commit=$(git rev-parse HEAD)"
+            echo "commit_subject=$(git log -1 --pretty=%s)"
+            echo "event_date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "runner_name=${RUNNER_NAME}"
+            echo "runner_os=${RUNNER_OS}"
+            echo "runner_arch=${RUNNER_ARCH}"
+            echo "image_os=${ImageOS:-unknown}"
+            echo "image_version=${ImageVersion:-unknown}"
+            uname -a
+          } | tee evidence/runner.txt
+          test "$(uname -m)" = "aarch64"
+          test "${RUNNER_ARCH}" = "ARM64"
+          cat /etc/os-release | tee evidence/os-release.txt
+
+      - name: Check repository for prohibited client data
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -iE '\.(mpq|dbc|m2|wmo|adt|blp|wdl|wlw|wlq)$'; then
+            echo "::error::Prohibited client data files are tracked in the repository"
+            exit 1
+          fi
+          echo "No prohibited client data extensions tracked in git." | tee evidence/no-proprietary-data.txt
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update 2>&1 | tee evidence/apt-update.log
+          sudo apt-get install -y --no-install-recommends \
+            g++-13 gcc-13 cmake make binutils file \
+            libboost-all-dev libssl-dev libmysqlclient-dev \
+            libreadline-dev libbz2-dev zlib1g-dev \
+            2>&1 | tee evidence/apt-install.log
+
+      - name: Record dependency versions and resources
+        run: |
+          set -euo pipefail
+          {
+            echo "=== Compiler ==="
+            gcc-13 --version | head -n 1
+            g++-13 --version | head -n 1
+            echo "=== CMake and Make ==="
+            cmake --version | head -n 1
+            make --version | head -n 1
+            echo "=== OpenSSL ==="
+            openssl version -a
+            pkg-config --modversion openssl || true
+            echo "=== MySQL client ==="
+            mysql_config --version || true
+            echo "=== Boost headers ==="
+            grep -E '^#define BOOST_(LIB_)?VERSION' /usr/include/boost/version.hpp || true
+            echo "=== Installed packages ==="
+            for pkg in g++-13 gcc-13 cmake make binutils file libboost-all-dev \
+                       libssl-dev libmysqlclient-dev libreadline-dev libbz2-dev \
+                       zlib1g-dev libc6; do
+              dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' "$pkg" 2>/dev/null || echo "$pkg not installed"
+            done
+            dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' 'libmysqlclient*' 2>/dev/null | sort -u || true
+            echo "=== Resources ==="
+            echo "nproc=$(nproc)"
+            free -h
+            df -h
+          } | tee evidence/dependencies.txt
+
+      - name: Configure CMake
+        run: |
+          set -euo pipefail
+          cmake -S . -B "$BUILD_DIR" \
+            -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
+            -DCMAKE_C_COMPILER=gcc-13 \
+            -DCMAKE_CXX_COMPILER=g++-13 \
+            -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DBUILD_DEPLOY=0 \
+            -DSERVERS=1 \
+            -DSCRIPTS=1 \
+            -DTOOLS=0 \
+            -DELUNA=0 \
+            -DPLAYERBOTS=0 \
+            -DUSE_MODULES=1 \
+            -DAUTH_SERVER=1 \
+            -DUSE_COREPCH=1 \
+            -DUSE_SCRIPTPCH=1 \
+            -DWITH_COREDEBUG=0 \
+            -DWITH_WARNINGS=0 \
+            -DCMAKE_C_FLAGS="-fno-strict-aliasing" \
+            -DCMAKE_CXX_FLAGS="-fno-strict-aliasing" \
+            2>&1 | tee evidence/cmake-configure.log
+
+      - name: Validate CMake options and portable flags
+        run: |
+          set -euo pipefail
+          if grep -R -n -E -- '-march=native|-mtune=native' \
+              "$BUILD_DIR/CMakeCache.txt" "$BUILD_DIR/compile_commands.json"; then
+            echo "::error::Forbidden native CPU flag detected"
+            exit 1
+          fi
+          grep -E '^(CMAKE_BUILD_TYPE|BUILD_DEPLOY|SCRIPTS|TOOLS|ELUNA|PLAYERBOTS|USE_MODULES|AUTH_SERVER|USE_COREPCH|USE_SCRIPTPCH|CMAKE_C_FLAGS|CMAKE_CXX_FLAGS|CMAKE_C_COMPILER|CMAKE_CXX_COMPILER):' \
+            "$BUILD_DIR/CMakeCache.txt" | tee evidence/cmake-options.txt
+          echo "OK: no -march=native or -mtune=native in CMakeCache.txt or compile_commands.json" | tee evidence/flags-validation.txt
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          start_epoch="$(date +%s)"
+          set +e
+          cmake --build "$BUILD_DIR" --parallel "${BUILD_PARALLEL}" 2>&1 | tee evidence/cmake-build.log
+          build_status="${PIPESTATUS[0]}"
+          set -e
+          end_epoch="$(date +%s)"
+          {
+            echo "build_exit_code=${build_status}"
+            echo "build_duration_seconds=$((end_epoch - start_epoch))"
+          } | tee evidence/build-timing.txt
+          if [ "$build_status" -ne 0 ]; then
+            echo "::error::CMake build failed with exit code ${build_status}"
+            exit "$build_status"
+          fi
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          cmake --install "$BUILD_DIR" 2>&1 | tee evidence/cmake-install.log
+          ls -la "$INSTALL_DIR" "$INSTALL_DIR/bin" | tee evidence/install-tree.txt
+
+      - name: Validate ELF architecture
+        run: |
+          set -euo pipefail
+          AUTH="$INSTALL_DIR/bin/authserver"
+          WORLD="$INSTALL_DIR/bin/worldserver"
+          test -x "$AUTH"
+          test -x "$WORLD"
+          {
+            echo "=== file ==="
+            file "$AUTH" "$WORLD"
+            echo "=== readelf -h ==="
+            readelf -h "$AUTH"
+            readelf -h "$WORLD"
+          } | tee evidence/elf-validation.txt
+          for bin in "$AUTH" "$WORLD"; do
+            file "$bin" | grep -qE 'ELF 64-bit LSB .*ARM aarch64' || {
+              echo "::error::Not an ELF64 AArch64 binary: $bin"
+              exit 1
+            }
+            readelf -h "$bin" | grep -qE 'Class:[[:space:]]+ELF64' || exit 1
+            readelf -h "$bin" | grep -qE 'Machine:[[:space:]]+AArch64' || exit 1
+          done
+          echo "OK: both binaries are 64-bit ELF for AArch64" | tee -a evidence/elf-validation.txt
+
+      - name: Validate dynamic dependencies
+        run: |
+          set -euo pipefail
+          {
+            echo "=== ldd authserver ==="
+            ldd "$INSTALL_DIR/bin/authserver"
+            echo "=== ldd worldserver ==="
+            ldd "$INSTALL_DIR/bin/worldserver"
+          } | tee evidence/ldd.txt
+          if grep -q 'not found' evidence/ldd.txt; then
+            echo "::error::Missing shared library dependency detected"
+            exit 1
+          fi
+          echo "OK: no missing dynamic dependencies" | tee evidence/ldd-validation.txt
+
+      - name: Validate executable version
+        run: |
+          set -euo pipefail
+          set +e
+          "$INSTALL_DIR/bin/authserver" --version > evidence/authserver-version.txt 2>&1
+          auth_rc=$?
+          "$INSTALL_DIR/bin/worldserver" --version > evidence/worldserver-version.txt 2>&1
+          world_rc=$?
+          set -e
+          {
+            echo "authserver_exit_code=${auth_rc}"
+            cat evidence/authserver-version.txt
+            echo "worldserver_exit_code=${world_rc}"
+            cat evidence/worldserver-version.txt
+          } | tee evidence/version-validation.txt
+          if [ "$auth_rc" -ne 0 ] || [ "$world_rc" -ne 0 ]; then
+            echo "::error::Version check failed"
+            exit 1
+          fi
+
+      - name: Generate SHA256SUMS and collect artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "$INSTALL_DIR/bin/authserver" dist/authserver
+          cp "$INSTALL_DIR/bin/worldserver" dist/worldserver
+          chmod 0755 dist/authserver dist/worldserver
+          (cd dist && sha256sum authserver worldserver | tee "$GITHUB_WORKSPACE/evidence/SHA256SUMS")
+          (cd dist && sha256sum -c "$GITHUB_WORKSPACE/evidence/SHA256SUMS")
+          cp evidence/SHA256SUMS dist/SHA256SUMS
+          {
+            echo "=== Artifact sizes ==="
+            du -h dist/authserver dist/worldserver
+            du -sh "$BUILD_DIR" "$INSTALL_DIR" dist
+            echo "=== Disk usage ==="
+            df -h
+            echo "=== Memory ==="
+            free -h
+          } | tee evidence/resources.txt
+
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-build-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload ARM64 binaries
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-binaries-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/authserver
+            dist/worldserver
+            dist/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
