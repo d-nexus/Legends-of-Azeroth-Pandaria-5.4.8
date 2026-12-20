@@ -406,7 +406,7 @@ Proporcionar un entorno reproducible y aislado para construir, empaquetar, verif
 
 ### Estado actual
 
-`IN_PROGRESS`. El fork público `d-nexus/Legends-of-Azeroth-Pandaria-5.4.8` fue creado con relación de fork y el commit base está fijado. El gobierno y la documentación se preparan en esta fase. No existen workflow ARM64, imagen, GHCR, despliegue ni cambios en el VPS.
+`IN_PROGRESS`. El fork público `d-nexus/Legends-of-Azeroth-Pandaria-5.4.8` fue creado con relación de fork y el commit base está fijado en `master`. Existe la rama remota `develop` con el gobierno documentado y se activaron protecciones de PR, no-force-push, no-borrado y conversaciones resueltas en `master` y `develop` (pendiente añadir checks de CI en Fase 2). No existen workflow ARM64, imagen, GHCR, despliegue ni cambios en el VPS.
 
 ### Pruebas necesarias
 
