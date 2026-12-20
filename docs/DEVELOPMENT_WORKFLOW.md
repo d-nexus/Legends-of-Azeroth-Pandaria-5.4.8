@@ -222,7 +222,16 @@ Reglas objetivo:
 - `develop`: prohibido force-push y borrado; PR obligatoria; CI obligatoria cuando exista; aprobación humana.
 - Ramas `release/*`: protegidas durante la ventana de release; solo correcciones revisadas.
 
-**Estado en Fase 1:** las reglas están documentadas, pero **no se configuraron protecciones remotas**. Motivos: no existe aún CI que actúe como check obligatorio y exigir una aprobación de un segundo usuario bloquearía al único mantenedor actual. Antes de Fase 2 se revisará la capacidad del plan/cuenta y se decidirá si se activan protecciones mínimas (bloqueo de force-push/borrado y PR obligatoria) o si se añade un revisor colaborador. Cualquier configuración remota se hará solo tras comprobar permisos.
+**Estado en Fase 1 (2026-12-19):** se comprobaron las capacidades de la cuenta (`d-nexus`, propietario con permiso de administración sobre el fork público) y se activaron protecciones clásicas en `master` y `develop`:
+
+- Pull request obligatoria antes de integrar cambios, con resolución obligatoria de conversaciones.
+- Prohibido force-push, borrado de rama y creación directa de referencias.
+- Reglas aplicadas también a administradores (`enforce_admins=true`).
+- `required_approving_review_count=0` porque el único mantenedor no puede aprobar su propia PR; se elevará a 1 cuando exista un revisor colaborador.
+- Sin checks de estado obligatorios todavía, porque el workflow de CI pertenece a la Fase 2; se añadirán como required status checks al crearlo.
+- `required_linear_history=false` para permitir merges de sincronización con upstream y de release; las ramas de trabajo se integran con squash.
+
+No se configuraron protecciones sobre otras ramas heredadas del upstream. Cualquier cambio futuro de estas reglas requiere aprobación humana y revisión de capacidades.
 
 ---
 

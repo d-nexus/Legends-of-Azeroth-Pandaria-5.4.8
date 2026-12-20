@@ -44,5 +44,6 @@ Los tres usan GPL-2.0. El core principal tenía CI en verde en Linux x64 y macOS
 
 ## Seguimiento
 
-- Verificado: fork `d-nexus/Legends-of-Azeroth-Pandaria-5.4.8` creado, público, `isFork=true`, padre `Legends-of-Azeroth/Legends-of-Azeroth-Pandaria-5.4.8`; `master` en `dd2b603...`.
-- Pendiente: commit de gobierno en `develop`, remotos locales, sincronización documentada y primeras pruebas de build.
+- Verificado: fork `d-nexus/Legends-of-Azeroth-Pandaria-5.4.8` creado, público, `isFork=true`, padre `Legends-of-Azeroth/Legends-of-Azeroth-Pandaria-5.4.8`; `master` en `dd2b603...`; remotos locales `origin` y `upstream` configurados.
+- Verificado: rama remota `develop` con constitución, especificación, flujo y ADR; protecciones activadas en `master` y `develop` (PR obligatoria, sin force-push ni borrado, conversaciones resueltas, `enforce_admins=true`, aprobaciones requeridas = 0 por mantenedor único).
+- Pendiente: checks de CI obligatorios en Fase 2, revisión humana explícita de esta entrega y primera compilación ARM64.
